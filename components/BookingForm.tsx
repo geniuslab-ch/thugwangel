@@ -10,18 +10,18 @@ const AUD = ['a', 'b', 'c', 'd'] as const;
 
 /**
  * Booking form.
- * - If NEXT_PUBLIC_BOOKING_ENDPOINT is set (Formspree / Web3Forms / Getform URL), posts JSON there.
- * - Otherwise opens the visitor's email app with a pre-filled, structured request (works with zero setup).
+ * - Posts JSON to /api/booking, which relays it server-side to BOOKING_ENDPOINT (Formspree URL, kept private).
+ * - If BOOKING_ENDPOINT is not set, opens the visitor's email app with a pre-filled, structured request (works with zero setup).
  * Fires GA4 `generate_lead` on success (= the key KPI: qualified booking requests).
  */
 export default function BookingForm() {
   const t = useTranslations('Form');
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'mailto' | 'error'>('idle');
-  const endpoint = process.env.NEXT_PUBLIC_BOOKING_ENDPOINT;
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
+    const form = e.currentTarget;
+    const fd = new FormData(form);
     if (fd.get('_gotcha')) return; // honeypot
     const data = Object.fromEntries(fd.entries()) as Record<string, string>;
     delete data._gotcha;
@@ -29,21 +29,23 @@ export default function BookingForm() {
     const audLabel = data.audience ? t(`audienceOptions.${data.audience as (typeof AUD)[number]}`) : '';
     const leadParams = {event_type: data.eventType, audience: data.audience, event_location: data.eventLocation};
 
-    if (endpoint) {
-      setState('sending');
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-          body: JSON.stringify({...data, eventType: typeLabel, audience: audLabel, _subject: `Booking request — ${data.eventName} (${data.eventDate})`})
-        });
-        if (!res.ok) throw new Error(String(res.status));
+    setState('sending');
+    try {
+      const res = await fetch('/api/booking', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+        body: JSON.stringify({...data, eventType: typeLabel, audience: audLabel, _subject: `Booking request — ${data.eventName} (${data.eventDate})`})
+      });
+      if (res.ok) {
         setState('sent');
         track('generate_lead', {...leadParams, method: 'form'});
-        e.currentTarget?.reset();
-      } catch {
-        setState('error');
+        form.reset();
+        return;
       }
+      // 503 = BOOKING_ENDPOINT not configured → fall through to the mailto fallback below
+      if (res.status !== 503) throw new Error(String(res.status));
+    } catch {
+      setState('error');
       return;
     }
 
